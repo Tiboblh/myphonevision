@@ -9,7 +9,6 @@ import SwiftUI
 import VideoToolbox
 import MetalKit
 import CoreMotion
-import Spatial
 import AVFoundation
 import AudioToolbox
 import ARKit

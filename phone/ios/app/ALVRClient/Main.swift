@@ -87,7 +87,7 @@ struct Main: App {
                 }
                 .fullScreenCover(isPresented: $isLobbyPresented, content: {
                     LobbyView(isPresentedLobby: $isLobbyPresented)
-                        .background(.windowBackground)
+                        .background(Color(uiColor: .systemBackground))
                 })
                 .ignoresSafeArea()
         }

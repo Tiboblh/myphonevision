@@ -1,0 +1,58 @@
+name: Build ALVR iOS
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Show build environment
+        run: |
+          xcodebuild -version
+          rustc --version || true
+
+      - name: Build ALVR native framework
+        working-directory: phone/ios/app
+        run: ./build_and_repack.sh
+
+      - name: Build unsigned iOS app
+        working-directory: phone/ios/app
+        run: |
+          xcodebuild \
+            -project ALVRClient.xcodeproj \
+            -scheme ALVRClient \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY= \
+            DEVELOPMENT_TEAM= \
+            PRODUCT_BUNDLE_IDENTIFIER=fr.tiboblh.alvrclient \
+            build
+
+      - name: Package IPA
+        working-directory: phone/ios/app
+        run: |
+          mkdir -p build/ipa/Payload
+          cp -R build/Build/Products/Release-iphoneos/ALVRClient.app build/ipa/Payload/
+          cd build/ipa
+          ditto -c -k --sequesterRsrc --keepParent Payload ALVRClient-unsigned.ipa
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: ALVR-iOS-unsigned
+          path: phone/ios/app/build/ipa/ALVRClient-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 7

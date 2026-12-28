@@ -6,7 +6,6 @@ import SwiftUI
 import VideoToolbox
 import MetalKit
 import CoreMotion
-import Spatial
 import ARKit
 
 struct MetalView: UIViewRepresentable {
