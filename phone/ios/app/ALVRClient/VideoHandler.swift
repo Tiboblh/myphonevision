@@ -6,6 +6,32 @@ import Foundation
 import VideoToolbox
 import AVKit
 
+private final class ALVRFrameCallbackContext {
+    let callback: (CVImageBuffer?) -> Void
+
+    init(callback: @escaping (CVImageBuffer?) -> Void) {
+        self.callback = callback
+    }
+}
+
+private let alvrVideoDecompressionOutputCallback: VTDecompressionOutputCallback = {
+    _, sourceFrameRefCon, status, _, imageBuffer, _, _ in
+
+    guard let sourceFrameRefCon else { return }
+
+    let context = Unmanaged<ALVRFrameCallbackContext>
+        .fromOpaque(sourceFrameRefCon)
+        .takeRetainedValue()
+
+    if status < 0 && (Renderer.shared?.framesSinceLastIDR ?? 0) > 180 {
+        Renderer.shared?.framesSinceLastIDR = 0
+        Renderer.shared?.requestIdr()
+    }
+
+    context.callback(imageBuffer)
+}
+
+
 let forceFastSecretTextureFormats = true
 
 let H264_NAL_TYPE_SPS = 7
@@ -600,7 +626,11 @@ struct VideoHandler {
         //    //pixelFormat = isFullRange ? kCVPixelFormatType_420YpCbCr10PackedBiPlanarFullRange : kCVPixelFormatType_420YpCbCr10PackedBiPlanarVideoRange // default
         //}
         
-        let videoDecoderSpecification:[NSString: AnyObject] = [kVTVideoDecoderSpecification_EnableHardwareAcceleratedVideoDecoder:kCFBooleanTrue]
+        var videoDecoderSpecification: [NSString: AnyObject] = [:]
+
+        if #available(iOS 17.0, *) {
+            videoDecoderSpecification[kVTVideoDecoderSpecification_EnableHardwareAcceleratedVideoDecoder] = kCFBooleanTrue
+        }
         let destinationImageBufferAttributes:[NSString: AnyObject] = [kCVPixelBufferMetalCompatibilityKey: true as NSNumber, kCVPixelBufferPoolMinimumBufferCountKey: 3 as NSNumber]
         // TODO come back to this maybe idk
         //if pixelFormat != nil {
@@ -608,7 +638,19 @@ struct VideoHandler {
         //}
 
         var decompressionSession:VTDecompressionSession? = nil
-        err = VTDecompressionSessionCreate(allocator: nil, formatDescription: videoFormat!, decoderSpecification: videoDecoderSpecification as CFDictionary, imageBufferAttributes: destinationImageBufferAttributes as CFDictionary, outputCallback: nil, decompressionSessionOut: &decompressionSession)
+        var outputCallback = VTDecompressionOutputCallbackRecord(
+            decompressionOutputCallback: alvrVideoDecompressionOutputCallback,
+            decompressionOutputRefCon: nil
+        )
+
+        err = VTDecompressionSessionCreate(
+            allocator: nil,
+            formatDescription: videoFormat!,
+            decoderSpecification: videoDecoderSpecification as CFDictionary,
+            imageBufferAttributes: destinationImageBufferAttributes as CFDictionary,
+            outputCallback: &outputCallback,
+            decompressionSessionOut: &decompressionSession
+        )
         if err != 0 {
             print("format?!")
             return (nil, nil)
@@ -788,27 +830,39 @@ struct VideoHandler {
     }
     
     /// Returns false if the frame couldn't be submitted to the decoder.
-    static func feedVideoIntoDecoder(decompressionSession: VTDecompressionSession, nals: Data, timestamp: UInt64, videoFormat: CMFormatDescription, callback: @escaping (_ imageBuffer: CVImageBuffer?) -> Void) -> Bool {
-        var err:OSStatus = 0
-        guard let sampleBuffer = annexBBufferToCMSampleBuffer(buffer: nals, videoFormat: videoFormat) else {
+    static func feedVideoIntoDecoder(
+        decompressionSession: VTDecompressionSession,
+        nals: Data,
+        timestamp: UInt64,
+        videoFormat: CMFormatDescription,
+        callback: @escaping (_ imageBuffer: CVImageBuffer?) -> Void
+    ) -> Bool {
+        guard let sampleBuffer = annexBBufferToCMSampleBuffer(
+            buffer: nals,
+            videoFormat: videoFormat
+        ) else {
             print("Failed in annexBBufferToCMSampleBuffer")
             return false
         }
-        err = VTDecompressionSessionDecodeFrame(decompressionSession, sampleBuffer: sampleBuffer, flags: ._EnableAsynchronousDecompression, infoFlagsOut: nil) { (status: OSStatus, infoFlags: VTDecodeInfoFlags, imageBuffer: CVImageBuffer?, taggedBuffers: [CMTaggedBuffer]?, presentationTimeStamp: CMTime, presentationDuration: CMTime) in
-            //print(status, infoFlags, imageBuffer, taggedBuffers, presentationTimeStamp, presentationDuration)
-            //print("status: \(status), image_nil?: \(imageBuffer == nil), infoFlags: \(infoFlags)")
-            
-            // If the decoder is failing somehow, request an IDR and get back on track
-            if status < 0 && Renderer.shared?.framesSinceLastIDR ?? 0 > 90*2 {
-                Renderer.shared?.framesSinceLastIDR = 0
-                Renderer.shared?.requestIdr()
-            }
 
-            callback(imageBuffer)
+        let context = ALVRFrameCallbackContext(callback: callback)
+        let frameRefCon = Unmanaged.passRetained(context).toOpaque()
+        var infoFlags = VTDecodeInfoFlags()
+
+        let err = VTDecompressionSessionDecodeFrame(
+            decompressionSession,
+            sampleBuffer: sampleBuffer,
+            flags: ._EnableAsynchronousDecompression,
+            frameRefcon: frameRefCon,
+            infoFlagsOut: &infoFlags
+        )
+
+        if err != noErr {
+            Unmanaged<ALVRFrameCallbackContext>
+                .fromOpaque(frameRefCon)
+                .release()
         }
-        if err != 0 {
-            //fatalError("VTDecompressionSessionDecodeFrame")
-        }
-        return err == 0
+
+        return err == noErr
     }
 }
