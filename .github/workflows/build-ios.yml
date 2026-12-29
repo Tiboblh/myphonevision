@@ -24,6 +24,9 @@ jobs:
         working-directory: phone/ios/app
         run: ./build_and_repack.sh
 
+      - name: Install Metal Toolchain
+        run: xcodebuild -downloadComponent MetalToolchain
+
       - name: Build unsigned iOS app
         working-directory: phone/ios/app
         run: |
